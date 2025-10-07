@@ -1,3 +1,4 @@
+// memory.ts
 import { JSONFilePreset } from 'lowdb/node'
 import type { AIMessage } from '../types'
 import { v4 as uuidv4 } from 'uuid'
@@ -11,11 +12,38 @@ type Data = {
   messages: MessageWithMetadata[]
 }
 
-export const addMetadata = (message: AIMessage) => {
+export const addMetadata = (message: AIMessage) => ({
+  ...message,
+  id: uuidv4(),
+  createdAt: new Date().toISOString(),
+})
+
+// NEW: ensure content is always a string for all roles we store
+function normalizeMessageForAPI(m: AIMessage): AIMessage {
+  // Coerce null/undefined content to empty string
+  const content = typeof m.content === 'string' ? m.content : ''
+
+  // Tool messages must have string content and tool_call_id
+  if (m.role === 'tool') {
+    return {
+      role: 'tool',
+      tool_call_id: (m as any).tool_call_id, // preserve id
+      content: content, // guaranteed string now
+    } as AIMessage
+  }
+
+  // Assistant w/ tool_calls often comes with content=null → make it ''
+  if (m.role === 'assistant') {
+    return {
+      ...m,
+      content,
+    }
+  }
+
+  // User/system/developer/etc → ensure string content
   return {
-    ...message,
-    id: uuidv4(),
-    createdAt: new Date().toISOString(),
+    ...m,
+    content,
   }
 }
 
@@ -24,9 +52,7 @@ export const removeMetadata = (message: MessageWithMetadata) => {
   return rest
 }
 
-const defaultData: Data = {
-  messages: [],
-}
+const defaultData: Data = { messages: [] }
 
 export const getDb = async () => {
   const db = await JSONFilePreset<Data>('db.json', defaultData)
@@ -35,7 +61,8 @@ export const getDb = async () => {
 
 export const addMessages = async (messages: AIMessage[]) => {
   const db = await getDb()
-  db.data.messages.push(...messages.map(addMetadata))
+  const normalized = messages.map(normalizeMessageForAPI).map(addMetadata)
+  db.data.messages.push(...normalized)
   await db.write()
 }
 
@@ -48,11 +75,17 @@ export const saveToolResponse = async (
   toolCallId: string,
   toolResponse: string
 ) => {
+  // Double-safety: ensure a string content
+  const content =
+    typeof toolResponse === 'string'
+      ? toolResponse
+      : JSON.stringify(toolResponse)
+
   return addMessages([
     {
       role: 'tool',
-      content: toolResponse,
+      content,
       tool_call_id: toolCallId,
-    },
+    } as AIMessage,
   ])
 }
